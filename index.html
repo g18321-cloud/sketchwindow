@@ -1,0 +1,1724 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>SketchWindow 彩繪視窗 - 即時區域彩色素描</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & Noto Sans TC -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        /* 基礎與手機直式全螢幕適配樣式 */
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            background-color: #09090b;
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            color: #ffffff;
+        }
+
+        /* 畫布防滾動干擾 */
+        #glCanvas {
+            touch-action: none;
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* 玻璃擬態面板 */
+        .glass-panel {
+            background: rgba(18, 18, 22, 0.65);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
+        /* 自訂滑桿樣式 */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: rgba(255, 255, 255, 0.2);
+            height: 4px;
+            border-radius: 999px;
+            outline: none;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 18px;
+            height: 18px;
+            border-radius: 50%;
+            background: #38bdf8;
+            border: 2px solid #ffffff;
+            cursor: pointer;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+        }
+
+        /* 快門閃光動畫 */
+        @keyframes flashAnim {
+            0% { opacity: 0.9; }
+            100% { opacity: 0; }
+        }
+        .flash-active {
+            animation: flashAnim 0.35s ease-out forwards;
+        }
+
+        /* 錄影脈衝動畫 */
+        @keyframes pulseRec {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.4; transform: scale(0.85); }
+        }
+        .rec-dot {
+            animation: pulseRec 1.2s infinite ease-in-out;
+        }
+
+        /* 隱藏捲軸 */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        /* 風格按鈕列橫向滑動與拖曳優化 */
+        .style-scroll {
+            -webkit-overflow-scrolling: touch;
+            touch-action: pan-x;
+            cursor: grab;
+        }
+        .style-scroll:active {
+            cursor: grabbing;
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center bg-zinc-950">
+
+    <!-- 手機直式主容器：手機上滿版，桌機上呈現精緻直式手機比例 -->
+    <div id="appContainer" class="relative w-full h-full sm:max-w-[430px] sm:h-[94dvh] sm:max-h-[880px] sm:rounded-[2.2rem] sm:border sm:border-zinc-800 sm:shadow-2xl overflow-hidden bg-black flex flex-col">
+
+        <!-- WebGL 即時渲染主畫布 -->
+        <canvas id="glCanvas" class="absolute inset-0 w-full h-full z-0"></canvas>
+
+        <!-- 互動輔助層：矩形框選控制點 (僅在框選模式顯示) -->
+        <div id="boxOverlay" class="absolute inset-0 z-10 pointer-events-none transition-opacity duration-200">
+            <div id="selectionHandles" class="absolute border border-white/40 border-dashed rounded-sm transition-colors" style="box-shadow: 0 0 0 1px rgba(0,0,0,0.3);">
+                <!-- 四個角落拖曳控點 -->
+                <div class="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-white shadow-md border-2 border-sky-400"></div>
+                <div class="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-white shadow-md border-2 border-sky-400"></div>
+                <div class="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-white shadow-md border-2 border-sky-400"></div>
+                <div class="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-white shadow-md border-2 border-sky-400"></div>
+                <!-- 中央移動提示 -->
+                <div id="moveHint" class="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-300">
+                    <span class="px-2.5 py-1 rounded-full bg-black/60 text-[11px] font-medium text-white/90 backdrop-blur-sm">拖曳移動或縮放</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 快門閃光覆蓋層 -->
+        <div id="flashOverlay" class="absolute inset-0 bg-white opacity-0 pointer-events-none z-40"></div>
+
+        <!-- 相機啟動 / 權限引導遮罩 (自動啟動失敗或受 Google 協作平台 iframe 限制時顯示) -->
+        <div id="cameraPromptOverlay" class="hidden absolute inset-0 z-30 bg-zinc-950/92 backdrop-blur-md flex-col items-center justify-center px-6 text-center overflow-y-auto py-6">
+            <div class="w-14 h-14 rounded-2xl bg-gradient-to-tr from-sky-400 to-teal-300 flex items-center justify-center shadow-xl shadow-sky-500/25 mb-4 shrink-0">
+                <svg class="w-7 h-7 text-zinc-950" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+                </svg>
+            </div>
+            <h2 id="cameraPromptTitle" class="text-base font-bold text-white mb-2">開啟手機鏡頭</h2>
+            <p id="cameraPromptMsg" class="text-xs text-zinc-300 leading-relaxed mb-5 max-w-[300px]">
+                請允許存取相機權限，即可即時呈現鏡頭畫面，並將圈選區域轉換為彩色素描風格。
+            </p>
+
+            <!-- 方案 A：當偵測到在 Google 協作平台等 iframe 中被阻擋時，提供一鍵跳出獨立視窗 -->
+            <button id="btnPromptNewTab" class="hidden w-full max-w-[260px] py-3 px-4 rounded-full bg-gradient-to-r from-sky-400 to-teal-300 hover:brightness-105 active:scale-95 text-zinc-950 font-bold text-xs shadow-lg shadow-sky-400/25 transition-all mb-2.5 items-center justify-center gap-1.5">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 6H5.25A2.25 2.25 0 003 8.25v10.5A2.25 2.25 0 005.25 21h10.5A2.25 2.25 0 0018 18.75V10.5m-10.5 6L21 3m0 0h-5.25M21 3v5.25" />
+                </svg>
+                在新視窗開啟（解鎖即時鏡頭）
+            </button>
+
+            <!-- 方案 B：繞過 iframe 限制，直接呼叫手機系統原生相機拍照/錄影 -->
+            <label class="w-full max-w-[260px] py-3 px-4 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 active:scale-95 text-white font-semibold text-xs transition-all mb-2.5 flex items-center justify-center gap-1.5 cursor-pointer">
+                <svg class="w-4 h-4 text-sky-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+                呼叫手機相機拍照 / 錄影
+                <input id="nativeCamCapture" type="file" accept="image/*,video/*" capture="environment" class="hidden">
+            </label>
+
+            <!-- 方案 C：一般授權重試 -->
+            <button id="btnPromptStartCam" class="w-full max-w-[260px] py-2.5 px-4 rounded-full bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 active:scale-95 text-sky-300 font-semibold text-xs transition-all mb-2">
+                重新嘗試開啟即時鏡頭
+            </button>
+
+            <button id="btnPromptUseDemo" class="text-[11px] text-zinc-400 hover:text-zinc-200 underline underline-offset-4 py-1.5 transition-colors">
+                暫無鏡頭，改用動態示範畫面預覽
+            </button>
+        </div>
+
+        <!-- 頂部浮動工具列 -->
+        <header class="relative z-20 px-4 pt-4 pb-2 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/35 to-transparent">
+            <!-- 左側：品牌與狀態 -->
+            <div class="flex items-center gap-2">
+                <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-sky-400 to-teal-300 flex items-center justify-center shadow-lg shadow-sky-500/20">
+                    <svg class="w-4 h-4 text-zinc-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9.53 16.122a3 3 0 00-5.78 1.128 2.25 2.25 0 01-2.4 2.245 4.5 4.5 0 008.4-2.245c0-.399-.078-.78-.22-1.128zm0 0a15.998 15.998 0 003.388-1.62m-5.043-.025a15.994 15.994 0 011.622-3.395m3.42 3.42a15.995 15.995 0 004.764-4.648l3.876-5.814a1.151 1.151 0 00-1.597-1.597L14.146 6.32a15.996 15.996 0 00-4.649 4.763m3.42 3.42a6.776 6.776 0 00-3.42-3.42" />
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-sm font-bold tracking-tight leading-none text-white">SketchWindow</h1>
+                    <p id="sourceBadge" class="text-[10px] text-sky-300 font-medium mt-0.5 flex items-center gap-1">
+                        <span class="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block"></span>
+                        正在啟動手機鏡頭...
+                    </p>
+                </div>
+            </div>
+
+            <!-- 右側：影像來源切換 -->
+            <div class="flex items-center gap-1.5">
+                <!-- 錄影計時器 (錄影時顯示) -->
+                <div id="recTimer" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-full bg-red-500/90 text-white text-xs font-semibold mr-1">
+                    <span class="w-2 h-2 rounded-full bg-white rec-dot"></span>
+                    <span id="recTimeText">00:00</span>
+                </div>
+
+                <!-- 切換相機按鈕 -->
+                <button id="btnCamera" title="開啟手機鏡頭" class="glass-panel p-2.5 rounded-full text-white hover:bg-white/20 active:scale-95 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+                    </svg>
+                </button>
+
+                <!-- 翻轉前後鏡頭 (相機模式時顯示) -->
+                <button id="btnFlipCam" title="切換前後鏡頭" class="hidden glass-panel p-2.5 rounded-full text-white hover:bg-white/20 active:scale-95 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
+                    </svg>
+                </button>
+
+                <!-- 切換回示範動畫 -->
+                <button id="btnDemo" title="錦鯉池塘示範" class="hidden glass-panel p-2.5 rounded-full text-sky-300 hover:bg-white/20 active:scale-95 transition-all">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+                    </svg>
+                </button>
+
+                <!-- 上傳圖片/影片 -->
+                <label title="上傳影片或照片" class="glass-panel p-2.5 rounded-full text-white hover:bg-white/20 active:scale-95 transition-all cursor-pointer">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                    </svg>
+                    <input id="fileUpload" type="file" accept="video/*,image/*" class="hidden">
+                </label>
+
+                <!-- 隱藏/顯示輔助框線 -->
+                <button id="btnToggleGuide" title="顯示/隱藏輔助框線" class="glass-panel p-2.5 rounded-full text-white hover:bg-white/20 active:scale-95 transition-all">
+                    <svg id="iconGuideOn" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    <svg id="iconGuideOff" class="w-4 h-4 hidden text-zinc-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" />
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- 中間空白互動區 (讓使用者直接觸控畫布) -->
+        <div class="flex-1 pointer-events-none relative">
+            <!-- 提示 Toast 訊息 -->
+            <div id="toast" class="absolute top-3 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full glass-panel text-xs font-medium text-white shadow-lg opacity-0 transition-opacity duration-300 whitespace-nowrap z-30">
+                訊息提示
+            </div>
+        </div>
+
+        <!-- 底部控制區 -->
+        <footer class="relative z-20 px-4 pb-6 pt-2 flex flex-col gap-3 bg-gradient-to-t from-black/85 via-black/50 to-transparent">
+
+            <!-- 可收合參數微調面板 -->
+            <div id="settingsPanel" class="hidden glass-panel rounded-2xl p-3.5 space-y-3 text-xs">
+                <div class="flex items-center justify-between">
+                    <span class="font-semibold text-zinc-200">素描筆觸與色彩微調</span>
+                    <button id="btnResetParams" class="text-sky-400 hover:text-sky-300 text-[11px] font-medium">重設預設值</button>
+                </div>
+                <div class="grid grid-cols-1 gap-2.5">
+                    <div class="flex items-center gap-3">
+                        <span class="w-16 text-zinc-300">素描線條</span>
+                        <input id="sliderEdge" type="range" min="0" max="2" step="0.05" value="1.05" class="flex-1">
+                        <span id="valEdge" class="w-8 text-right text-zinc-400 tabular-nums">1.05</span>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <span class="w-16 text-zinc-300">色彩鮮豔</span>
+                        <input id="sliderSat" type="range" min="0.5" max="2.5" step="0.05" value="1.55" class="flex-1">
+                        <span id="valSat" class="w-8 text-right text-zinc-400 tabular-nums">1.55</span>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <span class="w-16 text-zinc-300">紙張筆紋</span>
+                        <input id="sliderGrain" type="range" min="0" max="1" step="0.05" value="0.55" class="flex-1">
+                        <span id="valGrain" class="w-8 text-right text-zinc-400 tabular-nums">0.55</span>
+                    </div>
+                    <div id="brushSizeRow" class="hidden items-center gap-3">
+                        <span class="w-16 text-zinc-300">筆刷粗細</span>
+                        <input id="sliderBrush" type="range" min="15" max="90" step="1" value="42" class="flex-1">
+                        <span id="valBrush" class="w-8 text-right text-zinc-400 tabular-nums">42</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 筆刷模式快捷列 (僅自由塗抹模式顯示) -->
+            <div id="brushToolbar" class="hidden items-center justify-center gap-2">
+                <button id="btnClearBrush" class="glass-panel px-3.5 py-1.5 rounded-full text-xs font-medium text-rose-300 hover:bg-rose-500/20 active:scale-95 transition-all flex items-center gap-1.5">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                    </svg>
+                    清除塗抹
+                </button>
+                <span class="text-[11px] text-white/70 bg-black/40 px-3 py-1.5 rounded-full">用手指在畫面上自由圈選</span>
+            </div>
+
+            <!-- 風格切換膠囊列 -->
+            <div id="styleBar" class="style-scroll w-full flex items-center justify-start gap-2 overflow-x-auto no-scrollbar py-1 px-1">
+                <button data-style="1" class="style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all bg-sky-400 text-zinc-950 shadow-md shadow-sky-400/30">
+                    彩色素描
+                </button>
+                <button data-style="3" class="style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all glass-panel text-zinc-200 hover:bg-white/15">
+                    黑白潑墨
+                </button>
+                <button data-style="4" class="style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all glass-panel text-zinc-200 hover:bg-white/15">
+                    抽象畢卡索
+                </button>
+                <button data-style="5" class="style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all glass-panel text-zinc-200 hover:bg-white/15">
+                    凌亂兒童塗鴉
+                </button>
+                <button data-style="0" class="style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all glass-panel text-zinc-200 hover:bg-white/15">
+                    粉彩厚塗
+                </button>
+                <button data-style="2" class="style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all glass-panel text-zinc-200 hover:bg-white/15">
+                    漫畫水彩
+                </button>
+            </div>
+
+            <!-- 主要操作列：圈選模式 / 拍照錄影快門 / 參數調整 -->
+            <div class="flex items-center justify-between px-2 pt-1">
+                <!-- 左側：框選 / 塗抹 模式切換 -->
+                <div class="glass-panel p-1 rounded-full flex items-center">
+                    <button id="btnModeBox" class="px-3 py-2 rounded-full text-xs font-semibold bg-white text-zinc-950 transition-all flex items-center gap-1">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <rect x="4" y="4" width="16" height="16" rx="2" />
+                        </svg>
+                        框選
+                    </button>
+                    <button id="btnModeBrush" class="px-3 py-2 rounded-full text-xs font-medium text-zinc-300 hover:text-white transition-all flex items-center gap-1">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
+                        </svg>
+                        塗抹
+                    </button>
+                </div>
+
+                <!-- 中央：快門鍵 (拍照 / 錄影) -->
+                <div class="flex items-center gap-3">
+                    <!-- 拍照按鈕 -->
+                    <button id="btnSnap" title="拍攝照片" class="relative w-16 h-16 rounded-full border-[3px] border-white flex items-center justify-center p-1 active:scale-90 transition-transform shadow-lg">
+                        <div class="w-full h-full rounded-full bg-white hover:bg-zinc-100 transition-colors"></div>
+                    </button>
+
+                    <!-- 錄影按鈕 -->
+                    <button id="btnRecord" title="開始/停止錄影" class="glass-panel w-11 h-11 rounded-full flex items-center justify-center active:scale-90 transition-all border border-white/20">
+                        <div id="recIcon" class="w-4 h-4 rounded-full bg-red-500 transition-all"></div>
+                    </button>
+                </div>
+
+                <!-- 右側：微調按鈕 -->
+                <button id="btnToggleSettings" title="調整素描參數" class="glass-panel p-3 rounded-full text-white hover:bg-white/20 active:scale-95 transition-all">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 11-3 0m3 0a1.5 1.5 0 10-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m-9.75 0h9.75" />
+                    </svg>
+                </button>
+            </div>
+        </footer>
+
+        <!-- 隱藏的媒體元素：用於相機與上傳影片 -->
+        <video id="videoEl" playsinline muted autoplay loop class="hidden"></video>
+    </div>
+
+    <script>
+        /**
+         * SketchWindow 彩繪視窗 - 核心引擎
+         * 功能包含：
+         * 1. WebGL 即時著色器：支援矩形手繪毛邊遮罩與自由塗抹遮罩，以及三種彩色素描/插畫風格
+         * 2. 內建即時動態錦鯉池塘示範 (無需鏡頭權限即可體驗)
+         * 3. 手機前後鏡頭即時串流 (getUserMedia) 與本地影片/圖片上傳
+         * 4. 觸控與滑鼠雙支援的框選拖曳、四角縮放、自由塗抹
+         * 5. 即時拍照下載 (PNG) 與錄影下載 (WebM/MP4)
+         */
+
+        // ==========================================
+        // 1. 狀態管理與 DOM 元素參照
+        // ==========================================
+        const state = {
+            sourceType: 'camera',   // 預設直接啟動手機鏡頭 ('camera' | 'demo' | 'video' | 'image')
+            facingMode: 'environment',
+            selectionMode: 'box',   // 'box' | 'brush'
+            styleMode: 1,           // 預設 1: 彩色素描 (0: 粉彩厚塗, 2: 漫畫水彩)
+            showGuide: true,
+            edgeStrength: 1.15,
+            saturation: 1.45,
+            grainStrength: 0.55,
+            brushSize: 42,
+            // 矩形框選範圍 (歸一化座標 0~1，以畫布左上為原點)
+            rect: { x: 0.16, y: 0.15, w: 0.68, h: 0.66 },
+            isRecording: false,
+            mediaRecorder: null,
+            recordedChunks: [],
+            recStartTime: 0,
+            recInterval: null,
+            uploadedImage: null,
+            cameraStream: null
+        };
+
+        const glCanvas = document.getElementById('glCanvas');
+        const videoEl = document.getElementById('videoEl');
+        const boxOverlay = document.getElementById('boxOverlay');
+        const selectionHandles = document.getElementById('selectionHandles');
+        const moveHint = document.getElementById('moveHint');
+        const flashOverlay = document.getElementById('flashOverlay');
+        const toastEl = document.getElementById('toast');
+        const sourceBadge = document.getElementById('sourceBadge');
+        const cameraPromptOverlay = document.getElementById('cameraPromptOverlay');
+        const cameraPromptMsg = document.getElementById('cameraPromptMsg');
+        const maskCanvas = document.createElement('canvas');
+        maskCanvas.width = 512;
+        maskCanvas.height = 910;
+        const maskCtx = maskCanvas.getContext('2d');
+        maskCtx.fillStyle = '#000000';
+        maskCtx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
+
+        // 離屏畫布：用於「即時錦鯉池塘示範」
+        const demoCanvas = document.createElement('canvas');
+        demoCanvas.width = 540;
+        demoCanvas.height = 960;
+        const demoCtx = demoCanvas.getContext('2d');
+
+        // ==========================================
+        // 2. 即時動態錦鯉池塘示範渲染器 (重現參考圖氛圍)
+        // ==========================================
+        const koiList = [
+            { x: 260, y: 360, angle: -0.9, speed: 1.15, size: 1.15, phase: 0, pattern: 'redwhite' },
+            { x: 110, y: 450, angle: -1.1, speed: 0.95, size: 1.05, phase: 2.1, pattern: 'calico' },
+            { x: 340, y: 110, angle: 2.1, speed: 0.85, size: 0.95, phase: 4.2, pattern: 'redblack' },
+            { x: 420, y: 740, angle: -2.4, speed: 1.0, size: 0.9, phase: 1.3, pattern: 'gold' }
+        ];
+
+        const ripples = [];
+        for (let i = 0; i < 6; i++) {
+            ripples.push({
+                x: Math.random() * 540,
+                y: Math.random() * 960,
+                r: Math.random() * 60,
+                maxR: 60 + Math.random() * 50,
+                alpha: Math.random()
+            });
+        }
+
+        function drawKoi(ctx, koi, t) {
+            ctx.save();
+            ctx.translate(koi.x, koi.y);
+            ctx.rotate(koi.angle);
+            ctx.scale(koi.size, koi.size);
+
+            const wag = Math.sin(t * 5.2 + koi.phase);
+            const tailWag = Math.sin(t * 5.2 + koi.phase - 1.2);
+
+            // 陰影
+            ctx.save();
+            ctx.translate(8, 14);
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, 56, 17, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // 胸鰭
+            ctx.fillStyle = 'rgba(255, 250, 245, 0.85)';
+            ctx.beginPath();
+            ctx.ellipse(12, -16 + wag * 2, 16, 8, -0.5, 0, Math.PI * 2);
+            ctx.ellipse(12, 16 - wag * 2, 16, 8, 0.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 尾巴
+            ctx.fillStyle = 'rgba(255, 248, 242, 0.88)';
+            ctx.beginPath();
+            ctx.moveTo(-46, wag * 4);
+            ctx.quadraticCurveTo(-68, -14 + tailWag * 14, -84, -18 + tailWag * 16);
+            ctx.quadraticCurveTo(-72, tailWag * 10, -84, 18 + tailWag * 16);
+            ctx.quadraticCurveTo(-68, 14 + tailWag * 14, -46, wag * 4);
+            ctx.fill();
+
+            // 魚身主體 (白底)
+            ctx.fillStyle = koi.pattern === 'gold' ? '#fbbf24' : '#f8fafc';
+            ctx.beginPath();
+            ctx.moveTo(52, 0);
+            ctx.bezierCurveTo(36, -21, -12, -20 + wag * 3, -52, wag * 5);
+            ctx.bezierCurveTo(-12, 20 + wag * 3, 36, 21, 52, 0);
+            ctx.fill();
+
+            // 錦鯉花紋
+            if (koi.pattern === 'redwhite') {
+                ctx.fillStyle = '#ea3815';
+                ctx.beginPath();
+                ctx.ellipse(14, -2, 24, 12, 0.1, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(-20, 2 + wag * 2, 18, 9, -0.1, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(38, 0, 8, 0, Math.PI * 2);
+                ctx.fill();
+            } else if (koi.pattern === 'calico') {
+                ctx.fillStyle = '#f04b1a';
+                ctx.beginPath();
+                ctx.ellipse(24, 2, 20, 13, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#18181b';
+                ctx.beginPath();
+                ctx.ellipse(-6, -3 + wag * 2, 16, 10, 0.2, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(-28, 3 + wag * 3, 8, 0, Math.PI * 2);
+                ctx.fill();
+            } else if (koi.pattern === 'redblack') {
+                ctx.fillStyle = '#18181b';
+                ctx.beginPath();
+                ctx.ellipse(34, 0, 12, 11, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#dc2626';
+                ctx.beginPath();
+                ctx.ellipse(4, 0, 22, 13, 0, 0, Math.PI * 2);
+                ctx.fill();
+            } else {
+                ctx.fillStyle = '#f97316';
+                ctx.beginPath();
+                ctx.ellipse(10, 0, 28, 12, 0, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 眼睛
+            ctx.fillStyle = '#111827';
+            ctx.beginPath();
+            ctx.arc(41, -7, 2.2, 0, Math.PI * 2);
+            ctx.arc(41, 7, 2.2, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        function updateDemoCanvas(timeMs) {
+            const t = timeMs * 0.001;
+            const w = demoCanvas.width;
+            const h = demoCanvas.height;
+            const ctx = demoCtx;
+
+            // 1. 深色池水背景
+            const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+            bgGrad.addColorStop(0, '#131d1f');
+            bgGrad.addColorStop(0.5, '#19272b');
+            bgGrad.addColorStop(1, '#0e171a');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, w, h);
+
+            // 2. 水波光影流動
+            ctx.strokeStyle = 'rgba(130, 210, 225, 0.14)';
+            ctx.lineWidth = 2.5;
+            for (let i = 0; i < 8; i++) {
+                ctx.beginPath();
+                const yBase = (i * 130 + t * 18) % (h + 120) - 60;
+                for (let x = 0; x <= w; x += 45) {
+                    const y = yBase + Math.sin(x * 0.015 + t * 1.4 + i) * 14;
+                    if (x === 0) ctx.moveTo(x, y);
+                    else ctx.lineTo(x, y);
+                }
+                ctx.stroke();
+            }
+
+            // 3. 擴散漣漪
+            ripples.forEach(rp => {
+                rp.r += 0.45;
+                if (rp.r > rp.maxR) {
+                    rp.r = 4;
+                    rp.x = Math.random() * w;
+                    rp.y = Math.random() * h;
+                }
+                const opacity = (1 - rp.r / rp.maxR) * 0.25;
+                ctx.strokeStyle = `rgba(190, 240, 255, ${opacity})`;
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+                ctx.stroke();
+            });
+
+            // 4. 更新並繪製游動的錦鯉
+            koiList.forEach(koi => {
+                koi.angle += Math.sin(t * 0.7 + koi.phase) * 0.012;
+                koi.x += Math.cos(koi.angle) * koi.speed;
+                koi.y += Math.sin(koi.angle) * koi.speed;
+
+                // 邊界環繞
+                if (koi.x < -110) koi.x = w + 100;
+                if (koi.x > w + 110) koi.x = -100;
+                if (koi.y < -110) koi.y = h + 100;
+                if (koi.y > h + 110) koi.y = -100;
+
+                drawKoi(ctx, koi, t);
+            });
+
+            // 5. 右下角池畔岩石 (增添構圖層次，呼應參考圖)
+            ctx.save();
+            ctx.fillStyle = '#525866';
+            ctx.beginPath();
+            ctx.moveTo(w, h * 0.42);
+            ctx.lineTo(w * 0.62, h * 0.56);
+            ctx.lineTo(w * 0.46, h * 0.74);
+            ctx.lineTo(w * 0.50, h);
+            ctx.lineTo(w, h);
+            ctx.closePath();
+            ctx.fill();
+
+            // 岩石亮面與紋理
+            ctx.fillStyle = '#788090';
+            ctx.beginPath();
+            ctx.moveTo(w, h * 0.43);
+            ctx.lineTo(w * 0.64, h * 0.57);
+            ctx.lineTo(w * 0.51, h * 0.75);
+            ctx.lineTo(w * 0.68, h * 0.88);
+            ctx.lineTo(w, h * 0.72);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+
+            // 6. 左上角與右下角植物蕨葉
+            const drawFern = (cx, cy, rot, scale, color) => {
+                ctx.save();
+                ctx.translate(cx, cy);
+                ctx.rotate(rot + Math.sin(t * 1.2 + cx) * 0.04);
+                ctx.scale(scale, scale);
+                ctx.fillStyle = color;
+                for (let i = 0; i < 8; i++) {
+                    const y = i * 16;
+                    const len = 36 - i * 3;
+                    ctx.beginPath();
+                    ctx.ellipse(-len * 0.5, y, len * 0.5, 6, -0.3, 0, Math.PI * 2);
+                    ctx.ellipse(len * 0.5, y, len * 0.5, 6, 0.3, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.restore();
+            };
+
+            drawFern(60, 40, -0.5, 1.3, '#4d7c3f');
+            drawFern(150, 20, -0.1, 1.1, '#65a34e');
+            drawFern(w - 40, h - 180, 2.4, 1.5, '#5b8c3e');
+            drawFern(w - 90, h - 70, 2.8, 1.2, '#7cb342');
+            drawFern(180, h - 40, 2.9, 0.95, '#4d7c3f');
+        }
+
+        // ==========================================
+        // 3. WebGL 著色器初始化與即時濾鏡演算法
+        // ==========================================
+        const gl = glCanvas.getContext('webgl', { preserveDrawingBuffer: true, antialias: true });
+
+        const vertexShaderSource = `
+            attribute vec2 a_position;
+            varying vec2 v_uv;
+            void main() {
+                v_uv = a_position * 0.5 + 0.5;
+                v_uv.y = 1.0 - v_uv.y; // 翻轉 Y 軸，使 (0,0) 在左上角
+                gl_Position = vec4(a_position, 0.0, 1.0);
+            }
+        `;
+
+        const fragmentShaderSource = `
+            precision mediump float;
+
+            varying vec2 v_uv;
+
+            uniform sampler2D u_video;
+            uniform sampler2D u_mask;
+            uniform vec2 u_resolution;
+            uniform vec2 u_videoRes;
+            uniform vec4 u_rect;           // x, y, w, h (歸一化座標)
+            uniform int u_mode;            // 0: 矩形框選, 1: 自由塗抹
+            uniform int u_style;           // 0: 粉彩厚塗, 1: 彩色素描, 2: 漫畫水彩, 3: 黑白潑墨, 4: 抽象畢卡索, 5: 凌亂兒童塗鴉
+            uniform float u_edgeStrength;
+            uniform float u_saturation;
+            uniform float u_grainStrength;
+            uniform float u_mirror;        // 1.0 時水平鏡像 (前鏡頭)
+            uniform float u_time;
+
+            // 雜訊函式：用於手繪邊緣毛邊與紙張紋理
+            float hash(vec2 p) {
+                return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+            }
+
+            float noise(vec2 p) {
+                vec2 i = floor(p);
+                vec2 f = fract(p);
+                vec2 u = f * f * (3.0 - 2.0 * f);
+                return mix(
+                    mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
+                    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+                    u.y
+                );
+            }
+
+            float fbm(vec2 p) {
+                float v = 0.0;
+                float a = 0.5;
+                for (int i = 0; i < 4; i++) {
+                    v += a * noise(p);
+                    p *= 2.05;
+                    a *= 0.5;
+                }
+                return v;
+            }
+
+            // object-fit: cover 座標轉換，確保影像不變形
+            vec2 getCoverUV(vec2 uv) {
+                vec2 s = u_resolution;
+                vec2 i = u_videoRes;
+                float rs = s.x / max(s.y, 1.0);
+                float ri = i.x / max(i.y, 1.0);
+                vec2 newUV = uv;
+                if (rs > ri) {
+                    float scale = ri / rs;
+                    newUV.y = (uv.y - 0.5) * scale + 0.5;
+                } else {
+                    float scale = rs / ri;
+                    newUV.x = (uv.x - 0.5) * scale + 0.5;
+                }
+                if (u_mirror > 0.5) {
+                    newUV.x = 1.0 - newUV.x;
+                }
+                return clamp(newUV, 0.001, 0.999);
+            }
+
+            // RGB 轉 HSV 與 HSV 轉 RGB
+            vec3 rgb2hsv(vec3 c) {
+                vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+                vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+                vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+                float d = q.x - min(q.w, q.y);
+                float e = 1.0e-10;
+                return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+            }
+
+            vec3 hsv2rgb(vec3 c) {
+                vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+                vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+                return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+            }
+
+            float getLuma(vec3 c) {
+                return dot(c, vec3(0.299, 0.587, 0.114));
+            }
+
+            // 計算手繪質感遮罩 (0.0 = 原圖, 1.0 = 彩色素描)
+            float computeArtMask(vec2 uv) {
+                float rough = (fbm(uv * vec2(26.0, 48.0)) - 0.5) * 0.028
+                            + (noise(uv * vec2(110.0, 180.0)) - 0.5) * 0.014;
+
+                if (u_mode == 0) {
+                    // 矩形框選 + 乾筆刷毛邊效果 (呼應參考圖邊框)
+                    vec2 center = u_rect.xy + u_rect.zw * 0.5;
+                    vec2 halfSize = u_rect.zw * 0.5;
+                    vec2 d = abs(uv - center) - halfSize;
+                    float dist = max(d.x, d.y);
+                    float mask = 1.0 - smoothstep(-0.008, 0.008, dist + rough);
+                    return mask;
+                } else {
+                    // 自由塗抹遮罩 + 筆刷邊緣粗糙感
+                    float m = texture2D(u_mask, uv).r;
+                    return smoothstep(0.35, 0.65, m + rough * 6.0);
+                }
+            }
+
+            void main() {
+                vec2 texUV = getCoverUV(v_uv);
+                vec3 origColor = texture2D(u_video, texUV).rgb;
+
+                float mask = computeArtMask(v_uv);
+                if (mask <= 0.005) {
+                    gl_FragColor = vec4(origColor, 1.0);
+                    return;
+                }
+
+                // 像素取樣步距
+                vec2 px = 1.6 / u_resolution;
+
+                // 3x3 鄰域取樣 (用於邊緣偵測與色塊柔化)
+                vec3 cTL = texture2D(u_video, getCoverUV(v_uv + vec2(-px.x, -px.y))).rgb;
+                vec3 cT  = texture2D(u_video, getCoverUV(v_uv + vec2(  0.0, -px.y))).rgb;
+                vec3 cTR = texture2D(u_video, getCoverUV(v_uv + vec2( px.x, -px.y))).rgb;
+                vec3 cL  = texture2D(u_video, getCoverUV(v_uv + vec2(-px.x,   0.0))).rgb;
+                vec3 cC  = origColor;
+                vec3 cR  = texture2D(u_video, getCoverUV(v_uv + vec2( px.x,   0.0))).rgb;
+                vec3 cBL = texture2D(u_video, getCoverUV(v_uv + vec2(-px.x,  px.y))).rgb;
+                vec3 cB  = texture2D(u_video, getCoverUV(v_uv + vec2(  0.0,  px.y))).rgb;
+                vec3 cBR = texture2D(u_video, getCoverUV(v_uv + vec2( px.x,  px.y))).rgb;
+
+                // 柔化色塊
+                vec3 smoothCol = (cTL + cT * 2.0 + cTR + cL * 2.0 + cC * 4.0 + cR * 2.0 + cBL + cB * 2.0 + cBR) / 16.0;
+
+                // Sobel 邊緣偵測 (素描輪廓線)
+                float gx = -getLuma(cTL) - 2.0 * getLuma(cL) - getLuma(cBL)
+                           + getLuma(cTR) + 2.0 * getLuma(cR) + getLuma(cBR);
+                float gy = -getLuma(cTL) - 2.0 * getLuma(cT) - getLuma(cTR)
+                           + getLuma(cBL) + 2.0 * getLuma(cB) + getLuma(cBR);
+                float edge = sqrt(gx * gx + gy * gy);
+
+                // 紙張顆粒與斜向鉛筆排線
+                float paperGrain = (noise(v_uv * u_resolution * 0.45) - 0.5) * 0.14 * u_grainStrength;
+                float hatch1 = sin((v_uv.x * u_resolution.x + v_uv.y * u_resolution.y) * 0.55 + noise(v_uv * 40.0) * 3.0);
+                float hatch2 = sin((v_uv.x * u_resolution.x - v_uv.y * u_resolution.y) * 0.45 + noise(v_uv * 30.0) * 3.0);
+
+                vec3 artColor = smoothCol;
+                vec3 hsv = rgb2hsv(smoothCol);
+
+                if (u_style == 0) {
+                    // 【風格 0：粉彩厚塗 / 參考圖風格】
+                    // 提亮暗部成為粉嫩/明亮色調（例如深色池水變為清亮青藍）
+                    float luma = getLuma(smoothCol);
+                    vec3 boosted = smoothCol;
+
+                    // 將暗青/深灰轉向清新粉彩青藍調，同時保留亮色物體（如紅白錦鯉）的鮮明色澤
+                    vec3 pastelWater = vec3(0.42, 0.86, 0.94);
+                    float darkFactor = smoothstep(0.28, 0.08, luma) * (1.0 - smoothstep(0.25, 0.55, hsv.y));
+                    hsv.y = clamp(hsv.y * u_saturation * 1.15, 0.0, 1.0);
+                    hsv.z = clamp(pow(hsv.z, 0.72) * 1.12, 0.0, 1.0);
+                    boosted = hsv2rgb(hsv);
+
+                    // 色彩量化 (手繪色塊感)
+                    boosted = floor(boosted * 7.5 + 0.5) / 7.5;
+                    artColor = mix(boosted, pastelWater, darkFactor * 0.72);
+
+                    // 柔美深藍紫/深炭色勾邊
+                    float ink = smoothstep(0.14, 0.42, edge * u_edgeStrength);
+                    vec3 inkColor = mix(vec3(0.16, 0.14, 0.28), artColor * 0.45, 0.45);
+                    artColor = mix(artColor, inkColor, ink * 0.82);
+
+                    // 加上厚塗粉彩紙紋
+                    artColor += paperGrain * 1.1;
+
+                } else if (u_style == 1) {
+                    // 【風格 1：彩色素描 / 色鉛筆排線 (針對真實手機鏡頭最佳化)】
+                    // 保留真實色彩層次，強化色鉛筆鮮豔度與手繪輪廓線，區域外維持 100% 原影像
+                    hsv.y = clamp(hsv.y * u_saturation * 1.2, 0.0, 1.0);
+                    hsv.z = clamp(pow(hsv.z, 0.85) * 1.12 + 0.08, 0.0, 1.0);
+                    vec3 pencilCol = hsv2rgb(hsv);
+
+                    // 柔化色塊，呈現色鉛筆層疊上色感
+                    pencilCol = floor(pencilCol * 10.0 + 0.5) / 10.0;
+
+                    float luma = getLuma(smoothCol);
+                    // 暗部加上斜向色鉛筆交叉排線陰影
+                    float shadowHatch = smoothstep(0.58, 0.18, luma) * (0.5 + 0.5 * hatch1);
+                    float deepHatch = smoothstep(0.32, 0.06, luma) * (0.5 + 0.5 * hatch2);
+
+                    vec3 paperBase = vec3(0.98, 0.96, 0.92);
+                    // 混合素描紙底與彩色筆觸
+                    artColor = mix(paperBase, pencilCol, 0.62 + 0.34 * (1.0 - luma));
+                    artColor -= (shadowHatch * 0.15 + deepHatch * 0.14) * u_grainStrength;
+
+                    // 素描鉛筆輪廓線 (結合原色深調，讓線條更自然不生硬)
+                    float sketchLine = smoothstep(0.08, 0.28, edge * u_edgeStrength * 1.3);
+                    vec3 lineCol = mix(vec3(0.12, 0.12, 0.16), pencilCol * 0.32, 0.45);
+                    artColor = mix(artColor, lineCol, sketchLine * 0.9);
+                    artColor += paperGrain * 1.25;
+
+                } else if (u_style == 3) {
+                    // 【風格 3：黑白潑墨】
+                    float luma = getLuma(smoothCol);
+                    // 水墨暈染與宣紙纖維紋理
+                    float inkFlow = fbm(v_uv * 14.0 + vec2(fbm(v_uv * 6.0) * 1.4));
+                    float inkSpread = luma + (inkFlow - 0.5) * (0.35 + 0.35 * u_grainStrength);
+
+                    // 濃淡墨韻分層，保留宣紙留白
+                    float inkTone = smoothstep(0.16, 0.78, inkSpread);
+                    inkTone = floor(inkTone * 4.5 + 0.5) / 4.5;
+
+                    // 潑墨飛濺墨點 (集中於中暗部與邊緣附近)
+                    float splatterNoise = noise(v_uv * vec2(75.0, 120.0) + inkFlow * 4.0);
+                    float fineDrop = noise(v_uv * vec2(180.0, 260.0));
+                    float splatter = step(0.84 - (1.0 - luma) * 0.14, splatterNoise) * smoothstep(0.45, 0.85, inkFlow);
+                    float microDrop = step(0.93, fineDrop) * smoothstep(0.25, 0.75, 1.0 - luma);
+
+                    // 豪邁毛筆輪廓線
+                    float brushEdge = smoothstep(0.08, 0.28, edge * u_edgeStrength * (1.1 + inkFlow * 0.6));
+
+                    vec3 ricePaper = vec3(0.95, 0.94, 0.90) + paperGrain * 0.75;
+                    vec3 sumiInk = vec3(0.05, 0.05, 0.06);
+
+                    artColor = mix(sumiInk, ricePaper, inkTone);
+                    artColor = mix(artColor, sumiInk, clamp(brushEdge * 0.92 + splatter * 0.85 + microDrop * 0.7, 0.0, 1.0));
+
+                } else if (u_style == 4) {
+                    // 【風格 4：抽象畢卡索 / 立體派幾何拼貼】
+                    // 建立傾斜的幾何切割網格，模擬立體派多視角碎塊
+                    vec2 rotUV = vec2(
+                        v_uv.x * 0.866 - v_uv.y * 0.5,
+                        v_uv.x * 0.5 + v_uv.y * 0.866
+                    );
+                    vec2 gridScale = vec2(7.0, 11.0);
+                    vec2 warped = rotUV * gridScale + (vec2(fbm(v_uv * 5.0), fbm(v_uv * 5.0 + 7.3)) - 0.5) * 1.45;
+                    vec2 cellId = floor(warped);
+                    vec2 cellFrac = fract(warped);
+
+                    // 每個幾何塊獨立的隨機特徵與視角錯位取樣
+                    float rnd1 = hash(cellId);
+                    float rnd2 = hash(cellId + vec2(17.1, 31.7));
+                    vec2 offset = (vec2(rnd1, rnd2) - 0.5) * 0.065;
+                    vec3 facetCol = texture2D(u_video, getCoverUV(v_uv + offset)).rgb;
+
+                    // 立體派大膽撞色與高彩度色階量化
+                    vec3 fHsv = rgb2hsv(facetCol);
+                    fHsv.x = fract(fHsv.x + (rnd1 - 0.5) * 0.28);
+                    fHsv.y = clamp(fHsv.y * u_saturation * 1.45 + 0.18, 0.0, 1.0);
+                    fHsv.z = clamp(floor(fHsv.z * 4.0 + 0.5) / 4.0 * 1.05 + 0.12, 0.0, 1.0);
+                    artColor = hsv2rgb(fHsv);
+
+                    // 幾何區塊內加上斜切明暗層次
+                    float diagSplit = step(0.5, cellFrac.x * 0.7 + cellFrac.y * 0.6 + (rnd2 - 0.5) * 0.4);
+                    artColor = mix(artColor * 0.86, artColor * 1.12, diagSplit);
+
+                    // 幾何邊界黑線 + 物體粗輪廓線
+                    float borderDist = min(min(cellFrac.x, 1.0 - cellFrac.x), min(cellFrac.y, 1.0 - cellFrac.y));
+                    float facetLine = 1.0 - smoothstep(0.025, 0.065, borderDist);
+                    float objLine = smoothstep(0.11, 0.28, edge * u_edgeStrength * 1.25);
+
+                    vec3 cubistInk = vec3(0.07, 0.06, 0.09);
+                    artColor = mix(artColor, cubistInk, clamp(facetLine * 0.85 + objLine * 0.9, 0.0, 1.0));
+                    artColor += paperGrain * 0.9;
+
+                } else if (u_style == 5) {
+                    // 【風格 5：凌亂兒童塗鴉 / 彩色蠟筆】
+                    // 手抖歪斜的座標擾動，營造童趣不規則感
+                    vec2 wobble = vec2(
+                        sin(v_uv.y * 28.0 + noise(v_uv * 12.0) * 4.0),
+                        cos(v_uv.x * 24.0 + noise(v_uv * 12.0 + 5.2) * 4.0)
+                    ) * 0.0085;
+
+                    // 蠟筆上色「塗出框外」的錯位溢色感
+                    vec3 crayonRaw = texture2D(u_video, getCoverUV(v_uv + wobble * 2.2)).rgb;
+                    vec3 cHsv = rgb2hsv(crayonRaw);
+                    cHsv.y = clamp(cHsv.y * u_saturation * 1.65 + 0.15, 0.0, 1.0);
+                    cHsv.z = clamp(cHsv.z * 1.15 + 0.1, 0.0, 1.0);
+                    vec3 crayonCol = floor(hsv2rgb(cHsv) * 5.0 + 0.5) / 5.0;
+
+                    // 模擬小朋友拿蠟筆來回亂塗的粗糙排線與圖畫紙留白縫隙
+                    float scribbleA = sin((v_uv.x * 95.0 + v_uv.y * 55.0) + fbm(v_uv * 22.0) * 9.0);
+                    float scribbleB = sin((v_uv.x * 42.0 - v_uv.y * 88.0) + noise(v_uv * 18.0) * 7.0);
+                    float crayonStroke = smoothstep(-0.35, 0.65, scribbleA * 0.65 + scribbleB * 0.35 + (noise(v_uv * 140.0) - 0.5) * 0.9);
+
+                    vec3 sketchBook = vec3(0.99, 0.98, 0.94);
+                    float fillDensity = clamp((1.0 - getLuma(crayonRaw)) * 0.65 + 0.45, 0.25, 1.0);
+                    artColor = mix(sketchBook, crayonCol, crayonStroke * fillDensity);
+
+                    // 歪歪扭扭的粗蠟筆輪廓線
+                    vec3 wC1 = texture2D(u_video, getCoverUV(v_uv + wobble + vec2(px.x * 1.8, 0.0))).rgb;
+                    vec3 wC2 = texture2D(u_video, getCoverUV(v_uv + wobble - vec2(px.x * 1.8, 0.0))).rgb;
+                    vec3 wC3 = texture2D(u_video, getCoverUV(v_uv + wobble + vec2(0.0, px.y * 1.8))).rgb;
+                    vec3 wC4 = texture2D(u_video, getCoverUV(v_uv + wobble - vec2(0.0, px.y * 1.8))).rgb;
+                    float wEdge = length(vec2(getLuma(wC1) - getLuma(wC2), getLuma(wC3) - getLuma(wC4)));
+
+                    float doodleLine = smoothstep(0.06, 0.18, wEdge * u_edgeStrength * 1.8);
+                    doodleLine *= smoothstep(0.15, 0.65, noise(v_uv * 110.0) + 0.35);
+                    vec3 doodleInk = mix(vec3(0.10, 0.12, 0.22), crayonCol * 0.25, 0.35);
+
+                    artColor = mix(artColor, doodleInk, doodleLine * 0.9);
+                    artColor += paperGrain * 1.15;
+
+                } else {
+                    // 【風格 2：漫畫水彩】
+                    // 高彩度平塗 + 清晰墨線 + 紙面水彩暈染
+                    hsv.y = clamp(hsv.y * u_saturation * 1.3, 0.0, 1.0);
+                    hsv.z = clamp(hsv.z * 1.08 + 0.06, 0.0, 1.0);
+                    vec3 wcCol = hsv2rgb(hsv);
+
+                    // 水彩分層
+                    wcCol = floor(wcCol * 5.5 + 0.5) / 5.5;
+                    float wetNoise = fbm(v_uv * 18.0);
+                    wcCol = mix(wcCol, wcCol * (0.88 + 0.24 * wetNoise), u_grainStrength);
+
+                    // 銳利漫畫墨線
+                    float comicInk = smoothstep(0.11, 0.25, edge * u_edgeStrength * 1.35);
+                    artColor = mix(wcCol, vec3(0.08, 0.08, 0.12), comicInk * 0.92);
+                    artColor += paperGrain * 0.8;
+                }
+
+                vec3 finalColor = mix(origColor, clamp(artColor, 0.0, 1.0), mask);
+                gl_FragColor = vec4(finalColor, 1.0);
+            }
+        `;
+
+        function compileShader(type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error('Shader compile error:', gl.getShaderInfoLog(shader));
+                return null;
+            }
+            return shader;
+        }
+
+        const program = gl.createProgram();
+        gl.attachShader(program, compileShader(gl.VERTEX_SHADER, vertexShaderSource));
+        gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, fragmentShaderSource));
+        gl.linkProgram(program);
+        gl.useProgram(program);
+
+        // 建立滿版四邊形頂點緩衝
+        const posBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+            -1, -1,  1, -1, -1,  1,
+            -1,  1,  1, -1,  1,  1
+        ]), gl.STATIC_DRAW);
+
+        const posLoc = gl.getAttribLocation(program, 'a_position');
+        gl.enableVertexAttribArray(posLoc);
+        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+        // 建立兩個貼圖：主影像貼圖 & 自由塗抹遮罩貼圖
+        function createTexture(unit) {
+            const tex = gl.createTexture();
+            gl.activeTexture(gl.TEXTURE0 + unit);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            return tex;
+        }
+
+        const videoTex = createTexture(0);
+        const maskTex = createTexture(1);
+
+        // 取得 Uniform 位置
+        const uLoc = {
+            video: gl.getUniformLocation(program, 'u_video'),
+            mask: gl.getUniformLocation(program, 'u_mask'),
+            resolution: gl.getUniformLocation(program, 'u_resolution'),
+            videoRes: gl.getUniformLocation(program, 'u_videoRes'),
+            rect: gl.getUniformLocation(program, 'u_rect'),
+            mode: gl.getUniformLocation(program, 'u_mode'),
+            style: gl.getUniformLocation(program, 'u_style'),
+            edgeStrength: gl.getUniformLocation(program, 'u_edgeStrength'),
+            saturation: gl.getUniformLocation(program, 'u_saturation'),
+            grainStrength: gl.getUniformLocation(program, 'u_grainStrength'),
+            mirror: gl.getUniformLocation(program, 'u_mirror'),
+            time: gl.getUniformLocation(program, 'u_time')
+        };
+
+        gl.uniform1i(uLoc.video, 0);
+        gl.uniform1i(uLoc.mask, 1);
+
+        let maskNeedsUpload = true;
+
+        // ==========================================
+        // 4. 畫布尺寸自適應與輔助框位置更新
+        // ==========================================
+        function resizeCanvas() {
+            const rect = glCanvas.parentElement.getBoundingClientRect();
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            glCanvas.width = Math.floor(rect.width * dpr);
+            glCanvas.height = Math.floor(rect.height * dpr);
+            gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+            updateSelectionOverlay();
+        }
+
+        function updateSelectionOverlay() {
+            if (state.selectionMode === 'box' && state.showGuide) {
+                boxOverlay.style.opacity = '1';
+                selectionHandles.style.left = `${state.rect.x * 100}%`;
+                selectionHandles.style.top = `${state.rect.y * 100}%`;
+                selectionHandles.style.width = `${state.rect.w * 100}%`;
+                selectionHandles.style.height = `${state.rect.h * 100}%`;
+            } else {
+                boxOverlay.style.opacity = '0';
+            }
+        }
+
+        window.addEventListener('resize', resizeCanvas);
+
+        // ==========================================
+        // 5. 觸控與滑鼠互動 (框選拖曳/縮放 + 自由塗抹)
+        // ==========================================
+        let pointerState = {
+            active: false,
+            action: null, // 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'draw' | 'brush'
+            startX: 0,
+            startY: 0,
+            origRect: null,
+            lastBrushX: 0,
+            lastBrushY: 0
+        };
+
+        function getNormalizedPos(e) {
+            const bounds = glCanvas.getBoundingClientRect();
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            return {
+                x: Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width)),
+                y: Math.max(0, Math.min(1, (clientY - bounds.top) / bounds.height))
+            };
+        }
+
+        function paintMaskLine(x0, y0, x1, y1) {
+            const w = maskCanvas.width;
+            const h = maskCanvas.height;
+            maskCtx.strokeStyle = '#ffffff';
+            maskCtx.lineWidth = state.brushSize;
+            maskCtx.lineCap = 'round';
+            maskCtx.lineJoin = 'round';
+            maskCtx.beginPath();
+            maskCtx.moveTo(x0 * w, y0 * h);
+            maskCtx.lineTo(x1 * w, y1 * h);
+            maskCtx.stroke();
+            maskNeedsUpload = true;
+        }
+
+        function handlePointerDown(e) {
+            if (e.target !== glCanvas) return;
+            e.preventDefault();
+            const pos = getNormalizedPos(e);
+            pointerState.active = true;
+            pointerState.startX = pos.x;
+            pointerState.startY = pos.y;
+
+            if (state.selectionMode === 'brush') {
+                pointerState.action = 'brush';
+                pointerState.lastBrushX = pos.x;
+                pointerState.lastBrushY = pos.y;
+                paintMaskLine(pos.x, pos.y, pos.x + 0.001, pos.y + 0.001);
+                return;
+            }
+
+            // 框選模式：檢查是否點到四個角落控點或框內
+            const r = state.rect;
+            const cornerTol = 0.065;
+            pointerState.origRect = { ...r };
+
+            const nearL = Math.abs(pos.x - r.x) < cornerTol;
+            const nearR = Math.abs(pos.x - (r.x + r.w)) < cornerTol;
+            const nearT = Math.abs(pos.y - r.y) < cornerTol;
+            const nearB = Math.abs(pos.y - (r.y + r.h)) < cornerTol;
+
+            if (nearL && nearT) pointerState.action = 'nw';
+            else if (nearR && nearT) pointerState.action = 'ne';
+            else if (nearL && nearB) pointerState.action = 'sw';
+            else if (nearR && nearB) pointerState.action = 'se';
+            else if (pos.x >= r.x && pos.x <= r.x + r.w && pos.y >= r.y && pos.y <= r.y + r.h) {
+                pointerState.action = 'move';
+            } else {
+                // 在框外拖曳 -> 重新繪製一個新矩形框
+                pointerState.action = 'draw';
+                state.rect = { x: pos.x, y: pos.y, w: 0.02, h: 0.02 };
+            }
+            updateSelectionOverlay();
+        }
+
+        function handlePointerMove(e) {
+            if (!pointerState.active) return;
+            e.preventDefault();
+            const pos = getNormalizedPos(e);
+
+            if (pointerState.action === 'brush') {
+                paintMaskLine(pointerState.lastBrushX, pointerState.lastBrushY, pos.x, pos.y);
+                pointerState.lastBrushX = pos.x;
+                pointerState.lastBrushY = pos.y;
+                return;
+            }
+
+            const dx = pos.x - pointerState.startX;
+            const dy = pos.y - pointerState.startY;
+            const o = pointerState.origRect;
+            const minSize = 0.1;
+
+            if (pointerState.action === 'move') {
+                state.rect.x = Math.max(0, Math.min(1 - o.w, o.x + dx));
+                state.rect.y = Math.max(0, Math.min(1 - o.h, o.y + dy));
+            } else if (pointerState.action === 'se') {
+                state.rect.w = Math.max(minSize, Math.min(1 - o.x, o.w + dx));
+                state.rect.h = Math.max(minSize, Math.min(1 - o.y, o.h + dy));
+            } else if (pointerState.action === 'sw') {
+                const newX = Math.max(0, Math.min(o.x + o.w - minSize, o.x + dx));
+                state.rect.w = o.x + o.w - newX;
+                state.rect.x = newX;
+                state.rect.h = Math.max(minSize, Math.min(1 - o.y, o.h + dy));
+            } else if (pointerState.action === 'ne') {
+                state.rect.w = Math.max(minSize, Math.min(1 - o.x, o.w + dx));
+                const newY = Math.max(0, Math.min(o.y + o.h - minSize, o.y + dy));
+                state.rect.h = o.y + o.h - newY;
+                state.rect.y = newY;
+            } else if (pointerState.action === 'nw') {
+                const newX = Math.max(0, Math.min(o.x + o.w - minSize, o.x + dx));
+                const newY = Math.max(0, Math.min(o.y + o.h - minSize, o.y + dy));
+                state.rect.w = o.x + o.w - newX;
+                state.rect.h = o.y + o.h - newY;
+                state.rect.x = newX;
+                state.rect.y = newY;
+            } else if (pointerState.action === 'draw') {
+                state.rect.x = Math.min(pointerState.startX, pos.x);
+                state.rect.y = Math.min(pointerState.startY, pos.y);
+                state.rect.w = Math.max(0.05, Math.abs(pos.x - pointerState.startX));
+                state.rect.h = Math.max(0.05, Math.abs(pos.y - pointerState.startY));
+            }
+            updateSelectionOverlay();
+        }
+
+        function handlePointerUp() {
+            pointerState.active = false;
+            pointerState.action = null;
+        }
+
+        // 綁定滑鼠與觸控事件
+        glCanvas.addEventListener('mousedown', handlePointerDown);
+        window.addEventListener('mousemove', handlePointerMove);
+        window.addEventListener('mouseup', handlePointerUp);
+
+        glCanvas.addEventListener('touchstart', handlePointerDown, { passive: false });
+        window.addEventListener('touchmove', handlePointerMove, { passive: false });
+        window.addEventListener('touchend', handlePointerUp);
+        window.addEventListener('touchcancel', handlePointerUp);
+
+        // ==========================================
+        // 6. 訊息提示與相機 / 媒體來源管理
+        // ==========================================
+        let toastTimer = null;
+        function showToast(msg) {
+            toastEl.textContent = msg;
+            toastEl.style.opacity = '1';
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toastEl.style.opacity = '0';
+            }, 2400);
+        }
+
+        function stopCameraStream() {
+            if (state.cameraStream) {
+                state.cameraStream.getTracks().forEach(track => track.stop());
+                state.cameraStream = null;
+            }
+            videoEl.srcObject = null;
+        }
+
+        function showCameraPrompt(message) {
+            if (message) cameraPromptMsg.textContent = message;
+            cameraPromptOverlay.classList.remove('hidden');
+            cameraPromptOverlay.classList.add('flex');
+        }
+
+        function hideCameraPrompt() {
+            cameraPromptOverlay.classList.add('hidden');
+            cameraPromptOverlay.classList.remove('flex');
+        }
+
+        // 偵測是否處於 Google 協作平台等外部 iframe 嵌入環境
+        const isEmbeddedIframe = (() => {
+            try {
+                return window.self !== window.top;
+            } catch (e) {
+                return true;
+            }
+        })();
+
+        // 偵測瀏覽器 Permissions Policy 是否明確封鎖了相機權限
+        function isCameraPolicyBlocked() {
+            try {
+                if (document.featurePolicy && typeof document.featurePolicy.allowsFeature === 'function') {
+                    return !document.featurePolicy.allowsFeature('camera');
+                }
+                if (document.permissionsPolicy && typeof document.permissionsPolicy.allowsFeature === 'function') {
+                    return !document.permissionsPolicy.allowsFeature('camera');
+                }
+            } catch (e) {}
+            return false;
+        }
+
+        async function startCamera() {
+            // 確保 iOS Safari / Android Chrome 行內播放屬性完整
+            videoEl.setAttribute('playsinline', 'true');
+            videoEl.setAttribute('webkit-playsinline', 'true');
+
+            const btnNewTab = document.getElementById('btnPromptNewTab');
+            const promptTitle = document.getElementById('cameraPromptTitle');
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                promptTitle.textContent = '無法直接存取即時鏡頭';
+                if (isEmbeddedIframe) {
+                    btnNewTab.classList.remove('hidden');
+                    btnNewTab.classList.add('flex');
+                    showCameraPrompt('Google 協作平台的安全框架限制了網頁直接存取相機。請點「在新視窗開啟」解鎖即時鏡頭，或直接「呼叫手機相機拍照 / 錄影」。');
+                } else {
+                    showCameraPrompt('目前瀏覽器或連線環境（需 HTTPS）不支援直接存取相機，您仍可點擊下方「呼叫手機相機拍照 / 錄影」。');
+                }
+                return;
+            }
+
+            if (isCameraPolicyBlocked()) {
+                promptTitle.textContent = '協作平台內嵌權限受限';
+                btnNewTab.classList.remove('hidden');
+                btnNewTab.classList.add('flex');
+                sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block"></span> 內嵌框架鏡頭受限`;
+                showCameraPrompt('Google 協作平台的內嵌元件預設不開放即時鏡頭權限。請點擊「在新視窗開啟」以啟用即時鏡頭，或使用下方「呼叫手機相機拍照 / 錄影」。');
+                return;
+            }
+
+            try {
+                stopCameraStream();
+                let stream = null;
+                try {
+                    // 優先開啟手機指定鏡頭 (預設後置鏡頭)
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        video: {
+                            facingMode: { ideal: state.facingMode },
+                            width: { ideal: 1080 },
+                            height: { ideal: 1920 }
+                        },
+                        audio: false
+                    });
+                } catch (constraintErr) {
+                    // 若指定方向鏡頭不可用，自動退回預設可用鏡頭
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        video: true,
+                        audio: false
+                    });
+                }
+
+                state.cameraStream = stream;
+                videoEl.srcObject = stream;
+                await videoEl.play();
+                state.sourceType = 'camera';
+                hideCameraPrompt();
+
+                document.getElementById('btnFlipCam').classList.remove('hidden');
+                document.getElementById('btnDemo').classList.remove('hidden');
+                sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block"></span> ${state.facingMode === 'environment' ? '後置鏡頭即時中' : '前置鏡頭即時中'}`;
+                showToast('手機鏡頭已開啟，圈選區域即時彩色素描');
+            } catch (err) {
+                console.warn('Camera error:', err);
+                sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-400 inline-block"></span> 無法開啟即時鏡頭`;
+
+                if (isEmbeddedIframe && (err.name === 'NotAllowedError' || err.name === 'SecurityError')) {
+                    promptTitle.textContent = '協作平台內嵌權限受限';
+                    btnNewTab.classList.remove('hidden');
+                    btnNewTab.classList.add('flex');
+                    showCameraPrompt('Google 協作平台（Google Sites）的內嵌框架會封鎖即時鏡頭權限。請點「在新視窗開啟」解鎖即時鏡頭，或點下方直接呼叫手機相機。');
+                } else {
+                    promptTitle.textContent = '開啟手機鏡頭';
+                    showCameraPrompt('請允許瀏覽器使用相機權限；若在內嵌網頁中無法授權，可使用下方「呼叫手機相機拍照 / 錄影」。');
+                }
+            }
+        }
+
+        // 統一處理本地上傳或手機原生相機拍攝的圖片/影片
+        function handleMediaFile(file) {
+            if (!file) return;
+            stopCameraStream();
+            hideCameraPrompt();
+            const url = URL.createObjectURL(file);
+
+            if (file.type.startsWith('video/')) {
+                videoEl.srcObject = null;
+                videoEl.src = url;
+                videoEl.loop = true;
+                videoEl.play().then(() => {
+                    state.sourceType = 'video';
+                    document.getElementById('btnFlipCam').classList.add('hidden');
+                    document.getElementById('btnDemo').classList.remove('hidden');
+                    sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block"></span> 影片即時素描中`;
+                    showToast('已載入影片，開始即時素描轉換');
+                }).catch(() => showToast('影片載入失敗'));
+            } else if (file.type.startsWith('image/')) {
+                const img = new Image();
+                img.onload = () => {
+                    state.uploadedImage = img;
+                    state.sourceType = 'image';
+                    document.getElementById('btnFlipCam').classList.add('hidden');
+                    document.getElementById('btnDemo').classList.remove('hidden');
+                    sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-violet-400 inline-block"></span> 相片素描編輯中`;
+                    showToast('已載入相片，可拖曳圈選素描範圍');
+                };
+                img.src = url;
+            }
+        }
+
+        document.getElementById('btnCamera').addEventListener('click', () => {
+            startCamera();
+        });
+
+        document.getElementById('btnPromptNewTab').addEventListener('click', () => {
+            window.open(window.location.href, '_blank', 'noopener,noreferrer');
+        });
+
+        document.getElementById('nativeCamCapture').addEventListener('change', (e) => {
+            handleMediaFile(e.target.files[0]);
+            e.target.value = '';
+        });
+
+        document.getElementById('btnPromptStartCam').addEventListener('click', () => {
+            startCamera();
+        });
+
+        document.getElementById('btnPromptUseDemo').addEventListener('click', () => {
+            hideCameraPrompt();
+            stopCameraStream();
+            state.sourceType = 'demo';
+            document.getElementById('btnFlipCam').classList.add('hidden');
+            document.getElementById('btnDemo').classList.add('hidden');
+            sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-sky-400 inline-block"></span> 示範預覽模式`;
+            showToast('已切換至動態示範畫面');
+        });
+
+        document.getElementById('btnFlipCam').addEventListener('click', () => {
+            state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+            startCamera();
+        });
+
+        document.getElementById('btnDemo').addEventListener('click', () => {
+            stopCameraStream();
+            state.sourceType = 'demo';
+            document.getElementById('btnFlipCam').classList.add('hidden');
+            document.getElementById('btnDemo').classList.add('hidden');
+            sourceBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block"></span> 即時錦鯉示範`;
+            showToast('已切換回動態錦鯉池塘示範');
+        });
+
+        document.getElementById('fileUpload').addEventListener('change', (e) => {
+            handleMediaFile(e.target.files[0]);
+            e.target.value = '';
+        });
+
+        // ==========================================
+        // 7. UI 按鈕、風格與參數控制
+        // ==========================================
+        // 風格切換與橫向滑動/滑鼠拖曳支援
+        const styleBar = document.getElementById('styleBar');
+        let isStyleDragging = false;
+        let hasStyleDragged = false;
+        let styleDragStartX = 0;
+        let styleScrollStartLeft = 0;
+
+        styleBar.addEventListener('mousedown', (e) => {
+            isStyleDragging = true;
+            hasStyleDragged = false;
+            styleDragStartX = e.pageX - styleBar.offsetLeft;
+            styleScrollStartLeft = styleBar.scrollLeft;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isStyleDragging) return;
+            const x = e.pageX - styleBar.offsetLeft;
+            const walk = x - styleDragStartX;
+            if (Math.abs(walk) > 5) {
+                hasStyleDragged = true;
+                styleBar.scrollLeft = styleScrollStartLeft - walk;
+            }
+        });
+
+        window.addEventListener('mouseup', () => {
+            isStyleDragging = false;
+            setTimeout(() => { hasStyleDragged = false; }, 0);
+        });
+
+        // 支援滑鼠滾輪直接橫向捲動風格列
+        styleBar.addEventListener('wheel', (e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.preventDefault();
+                styleBar.scrollLeft += e.deltaY;
+            }
+        }, { passive: false });
+
+        document.querySelectorAll('.style-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                if (hasStyleDragged) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                }
+                state.styleMode = parseInt(btn.dataset.style, 10);
+                document.querySelectorAll('.style-btn').forEach(b => {
+                    b.className = 'style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-medium transition-all glass-panel text-zinc-200 hover:bg-white/15';
+                });
+                btn.className = 'style-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all bg-sky-400 text-zinc-950 shadow-md shadow-sky-400/30';
+                btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+                showToast(`已切換風格：${btn.textContent.trim()}`);
+            });
+        });
+
+        // 模式切換：框選 vs 自由塗抹
+        const btnModeBox = document.getElementById('btnModeBox');
+        const btnModeBrush = document.getElementById('btnModeBrush');
+        const brushToolbar = document.getElementById('brushToolbar');
+        const brushSizeRow = document.getElementById('brushSizeRow');
+
+        btnModeBox.addEventListener('click', () => {
+            state.selectionMode = 'box';
+            btnModeBox.className = 'px-3 py-2 rounded-full text-xs font-semibold bg-white text-zinc-950 transition-all flex items-center gap-1';
+            btnModeBrush.className = 'px-3 py-2 rounded-full text-xs font-medium text-zinc-300 hover:text-white transition-all flex items-center gap-1';
+            brushToolbar.classList.add('hidden');
+            brushToolbar.classList.remove('flex');
+            brushSizeRow.classList.add('hidden');
+            brushSizeRow.classList.remove('flex');
+            updateSelectionOverlay();
+            showToast('矩形框選模式：可拖曳移動、縮放或重劃');
+        });
+
+        btnModeBrush.addEventListener('click', () => {
+            state.selectionMode = 'brush';
+            btnModeBrush.className = 'px-3 py-2 rounded-full text-xs font-semibold bg-white text-zinc-950 transition-all flex items-center gap-1';
+            btnModeBox.className = 'px-3 py-2 rounded-full text-xs font-medium text-zinc-300 hover:text-white transition-all flex items-center gap-1';
+            brushToolbar.classList.remove('hidden');
+            brushToolbar.classList.add('flex');
+            brushSizeRow.classList.remove('hidden');
+            brushSizeRow.classList.add('flex');
+            updateSelectionOverlay();
+            showToast('自由塗抹模式：用手指直接塗出素描區域');
+        });
+
+        document.getElementById('btnClearBrush').addEventListener('click', () => {
+            maskCtx.fillStyle = '#000000';
+            maskCtx.fillRect(0, 0, maskCanvas.width, maskCanvas.height);
+            maskNeedsUpload = true;
+            showToast('已清除塗抹區域');
+        });
+
+        // 輔助框線顯示切換
+        document.getElementById('btnToggleGuide').addEventListener('click', () => {
+            state.showGuide = !state.showGuide;
+            document.getElementById('iconGuideOn').classList.toggle('hidden', !state.showGuide);
+            document.getElementById('iconGuideOff').classList.toggle('hidden', state.showGuide);
+            updateSelectionOverlay();
+            showToast(state.showGuide ? '已顯示輔助框線' : '已隱藏輔助框線（純淨預覽）');
+        });
+
+        // 參數微調面板
+        const settingsPanel = document.getElementById('settingsPanel');
+        document.getElementById('btnToggleSettings').addEventListener('click', () => {
+            settingsPanel.classList.toggle('hidden');
+        });
+
+        function bindSlider(id, valId, stateKey) {
+            const el = document.getElementById(id);
+            const valEl = document.getElementById(valId);
+            el.addEventListener('input', () => {
+                const v = parseFloat(el.value);
+                state[stateKey] = v;
+                valEl.textContent = v.toFixed(stateKey === 'brushSize' ? 0 : 2);
+            });
+        }
+
+        bindSlider('sliderEdge', 'valEdge', 'edgeStrength');
+        bindSlider('sliderSat', 'valSat', 'saturation');
+        bindSlider('sliderGrain', 'valGrain', 'grainStrength');
+        bindSlider('sliderBrush', 'valBrush', 'brushSize');
+
+        document.getElementById('btnResetParams').addEventListener('click', () => {
+            state.edgeStrength = 1.05;
+            state.saturation = 1.55;
+            state.grainStrength = 0.55;
+            state.brushSize = 42;
+            document.getElementById('sliderEdge').value = 1.05;
+            document.getElementById('valEdge').textContent = '1.05';
+            document.getElementById('sliderSat').value = 1.55;
+            document.getElementById('valSat').textContent = '1.55';
+            document.getElementById('sliderGrain').value = 0.55;
+            document.getElementById('valGrain').textContent = '0.55';
+            document.getElementById('sliderBrush').value = 42;
+            document.getElementById('valBrush').textContent = '42';
+            showToast('已恢復預設素描參數');
+        });
+
+        // ==========================================
+        // 8. 拍照與即時錄影功能
+        // ==========================================
+        document.getElementById('btnSnap').addEventListener('click', () => {
+            // 閃光動畫
+            flashOverlay.classList.remove('flash-active');
+            void flashOverlay.offsetWidth;
+            flashOverlay.classList.add('flash-active');
+
+            try {
+                const dataUrl = glCanvas.toDataURL('image/png');
+                const a = document.createElement('a');
+                a.href = dataUrl;
+                a.download = `SketchWindow_${Date.now()}.png`;
+                a.click();
+                showToast('照片已儲存！');
+            } catch (e) {
+                showToast('截圖失敗，請稍後再試');
+            }
+        });
+
+        const btnRecord = document.getElementById('btnRecord');
+        const recIcon = document.getElementById('recIcon');
+        const recTimer = document.getElementById('recTimer');
+        const recTimeText = document.getElementById('recTimeText');
+
+        btnRecord.addEventListener('click', () => {
+            if (!state.isRecording) {
+                // 開始錄影
+                try {
+                    const stream = glCanvas.captureStream(30);
+                    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+                        ? 'video/webm;codecs=vp9'
+                        : 'video/webm';
+                    state.mediaRecorder = new MediaRecorder(stream, { mimeType });
+                    state.recordedChunks = [];
+
+                    state.mediaRecorder.ondataavailable = (ev) => {
+                        if (ev.data && ev.data.size > 0) state.recordedChunks.push(ev.data);
+                    };
+
+                    state.mediaRecorder.onstop = () => {
+                        const blob = new Blob(state.recordedChunks, { type: mimeType });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `SketchWindow_Video_${Date.now()}.webm`;
+                        a.click();
+                        showToast('影片已匯出儲存！');
+                    };
+
+                    state.mediaRecorder.start();
+                    state.isRecording = true;
+                    state.recStartTime = Date.now();
+                    recIcon.classList.remove('rounded-full');
+                    recIcon.classList.add('rounded-sm', 'scale-90');
+                    recTimer.classList.remove('hidden');
+                    recTimer.classList.add('flex');
+
+                    state.recInterval = setInterval(() => {
+                        const sec = Math.floor((Date.now() - state.recStartTime) / 1000);
+                        const m = String(Math.floor(sec / 60)).padStart(2, '0');
+                        const s = String(sec % 60).padStart(2, '0');
+                        recTimeText.textContent = `${m}:${s}`;
+                    }, 500);
+
+                    showToast('開始錄製即時素描影片...');
+                } catch (err) {
+                    console.error(err);
+                    showToast('此瀏覽器不支援畫布即時錄影');
+                }
+            } else {
+                // 停止錄影
+                state.isRecording = false;
+                clearInterval(state.recInterval);
+                recIcon.classList.add('rounded-full');
+                recIcon.classList.remove('rounded-sm', 'scale-90');
+                recTimer.classList.add('hidden');
+                recTimer.classList.remove('flex');
+                recTimeText.textContent = '00:00';
+                if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+                    state.mediaRecorder.stop();
+                }
+            }
+        });
+
+        // ==========================================
+        // 9. 主渲染迴圈 (60 FPS WebGL)
+        // ==========================================
+        function renderLoop(timeMs) {
+            let sourceElement = null;
+            let srcW = glCanvas.width || 720;
+            let srcH = glCanvas.height || 1280;
+
+            if (state.sourceType === 'demo') {
+                updateDemoCanvas(timeMs);
+                sourceElement = demoCanvas;
+                srcW = demoCanvas.width;
+                srcH = demoCanvas.height;
+            } else if ((state.sourceType === 'camera' || state.sourceType === 'video') && videoEl.readyState >= 2) {
+                sourceElement = videoEl;
+                srcW = videoEl.videoWidth || 720;
+                srcH = videoEl.videoHeight || 1280;
+            } else if (state.sourceType === 'image' && state.uploadedImage) {
+                sourceElement = state.uploadedImage;
+                srcW = state.uploadedImage.naturalWidth || 720;
+                srcH = state.uploadedImage.naturalHeight || 1280;
+            }
+
+            if (sourceElement) {
+                // 上傳主影像貼圖
+                gl.activeTexture(gl.TEXTURE0);
+                gl.bindTexture(gl.TEXTURE_2D, videoTex);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceElement);
+
+                // 若塗抹遮罩有變動才重新上傳
+                if (maskNeedsUpload) {
+                    gl.activeTexture(gl.TEXTURE1);
+                    gl.bindTexture(gl.TEXTURE_2D, maskTex);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas);
+                    maskNeedsUpload = false;
+                }
+
+                // 更新著色器 Uniforms
+                gl.uniform2f(uLoc.resolution, glCanvas.width, glCanvas.height);
+                gl.uniform2f(uLoc.videoRes, srcW, srcH);
+                gl.uniform4f(uLoc.rect, state.rect.x, state.rect.y, state.rect.w, state.rect.h);
+                gl.uniform1i(uLoc.mode, state.selectionMode === 'box' ? 0 : 1);
+                gl.uniform1i(uLoc.style, state.styleMode);
+                gl.uniform1f(uLoc.edgeStrength, state.edgeStrength);
+                gl.uniform1f(uLoc.saturation, state.saturation);
+                gl.uniform1f(uLoc.grainStrength, state.grainStrength);
+                gl.uniform1f(uLoc.mirror, (state.sourceType === 'camera' && state.facingMode === 'user') ? 1.0 : 0.0);
+                gl.uniform1f(uLoc.time, timeMs * 0.001);
+
+                // 繪製全螢幕四邊形
+                gl.drawArrays(gl.TRIANGLES, 0, 6);
+            } else {
+                gl.clearColor(0.04, 0.04, 0.05, 1.0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+            }
+
+            requestAnimationFrame(renderLoop);
+        }
+
+        // 啟動應用程式：自動開啟手機鏡頭
+        window.onload = function () {
+            resizeCanvas();
+            // 同步預設滑桿數值
+            document.getElementById('sliderEdge').value = state.edgeStrength;
+            document.getElementById('valEdge').textContent = state.edgeStrength.toFixed(2);
+            document.getElementById('sliderSat').value = state.saturation;
+            document.getElementById('valSat').textContent = state.saturation.toFixed(2);
+
+            // 初始顯示一下操作提示
+            moveHint.style.opacity = '1';
+            setTimeout(() => { moveHint.style.opacity = '0'; }, 2600);
+
+            // 啟動即時渲染並自動請求手機鏡頭
+            requestAnimationFrame(renderLoop);
+            startCamera();
+        };
+    </script>
+</body>
+</html>
